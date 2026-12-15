@@ -1,3 +1,4 @@
+const cors = require("cors");
 const express = require("express");
 const http = require("http");
 const fs = require("fs");
@@ -17,9 +18,23 @@ const save = () => fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const FRONTEND_URL = "https://monishaeswar.github.io";
+
+const io = new Server(server, {
+    cors: {
+        origin: FRONTEND_URL,
+        methods: ["GET", "POST", "PUT", "DELETE"],
+    },
+});
+
+app.use(
+    cors({
+        origin: FRONTEND_URL,
+    }),
+);
+
 app.use(express.json());
-app.use(express.static(path.join(__dirname, "public")));
+app.use(express.static(path.join(__dirname, "../public")));
 
 // --- Authentication ---
 const sign = (u) => ({
@@ -35,11 +50,9 @@ app.post("/api/register", async (req, res) => {
         !username.trim() ||
         password.length < 8
     )
-        return res
-            .status(400)
-            .json({
-                error: "Enter a username and a password of at least 8 characters.",
-            });
+        return res.status(400).json({
+            error: "Enter a username and a password of at least 8 characters.",
+        });
     const name = username.trim().toLowerCase();
     const hash = await bcrypt.hash(password, 10);
     if (db.users.some((u) => u.username === name))

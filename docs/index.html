@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Task Manager</title>
+        <style>
+            :root {
+                --bg: #eef2f6;
+                --card: #fff;
+                --ink: #182433;
+                --line: #c9d3de;
+                --accent: #1f5fbf;
+            }
+            * {
+                box-sizing: border-box;
+            }
+            body {
+                margin: 0;
+                font:
+                    16px/1.5 system-ui,
+                    sans-serif;
+                background: var(--bg);
+                color: var(--ink);
+            }
+            main {
+                max-width: 960px;
+                margin: auto;
+                padding: 24px 16px;
+            }
+            input,
+            select,
+            button {
+                font: inherit;
+                padding: 9px 12px;
+                border: 1px solid var(--line);
+                border-radius: 6px;
+                background: var(--card);
+                color: var(--ink);
+            }
+            button {
+                cursor: pointer;
+            }
+            .primary {
+                background: var(--accent);
+                border-color: var(--accent);
+                color: #fff;
+            }
+            [hidden] {
+                display: none !important;
+            }
+            header,
+            .row {
+                display: flex;
+                gap: 8px;
+                flex-wrap: wrap;
+                align-items: center;
+            }
+            header h1 {
+                margin: 0 auto 0 0;
+            }
+            #auth {
+                max-width: 340px;
+                margin: auto;
+                display: grid;
+                gap: 10px;
+            }
+            #add input[name="title"] {
+                flex: 1;
+                min-width: 200px;
+            }
+            #board {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 16px;
+                margin-top: 20px;
+            }
+            h2 {
+                font-size: 1.05rem;
+                border-bottom: 3px solid var(--accent);
+                padding-bottom: 6px;
+            }
+            .task {
+                background: var(--card);
+                border: 1px solid var(--line);
+                border-radius: 6px;
+                padding: 12px;
+                margin-bottom: 10px;
+                overflow-wrap: anywhere;
+            }
+            .task small {
+                display: block;
+                margin-bottom: 8px;
+            }
+            .task .row > * {
+                padding: 4px 8px;
+                font-size: 0.9rem;
+            }
+            .late {
+                color: #b3261e;
+                font-weight: 600;
+            }
+            #msg {
+                color: #b3261e;
+                min-height: 1.5em;
+            }
+            @media (max-width: 700px) {
+                #board {
+                    grid-template-columns: 1fr;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <p id="msg" role="alert"></p>
+            <form id="auth">
+                <h1>Task Manager</h1>
+                <input
+                    name="username"
+                    placeholder="Username"
+                    aria-label="Username"
+                    required
+                />
+                <input
+                    name="password"
+                    type="password"
+                    placeholder="Password (8+ characters)"
+                    aria-label="Password"
+                    required
+                />
+                <button class="primary" value="login">Log in</button>
+                <button value="register">Create account</button>
+            </form>
+            <section id="app" hidden>
+                <header>
+                    <h1>My tasks</h1>
+                    <span id="who"></span><button id="logout">Log out</button>
+                </header>
+                <form id="add" class="row">
+                    <input
+                        name="title"
+                        placeholder="What needs doing?"
+                        aria-label="Task title"
+                        maxlength="200"
+                        required
+                    />
+                    <input name="due" type="date" aria-label="Due date" />
+                    <button class="primary">Add task</button>
+                </form>
+                <div id="board"></div>
+            </section>
+        </main>
+        <script src="/socket.io/socket.io.js"></script>
+        <script>
+            const $ = (s) => document.querySelector(s);
+            const COLS = { todo: "To do", doing: "In progress", done: "Done" };
+            let token = sessionStorage.token,
+                socket;
+
+            async function api(url, method = "GET", body) {
+                const res = await fetch("/api/" + url, {
+                    method,
+                    headers: {
+                        "Content-Type": "application/json",
+                        Authorization: "Bearer " + token,
+                    },
+                    body: body && JSON.stringify(body),
+                });
+                const data = res.status === 204 ? null : await res.json();
+                if (!res.ok) {
+                    if (res.status === 401 && token) logout();
+                    throw new Error(data.error);
+                }
+                return data;
+            }
+            const run =
+                (fn) =>
+                async (...a) => {
+                    $("#msg").textContent = "";
+                    try {
+                        await fn(...a);
+                    } catch (e) {
+                        $("#msg").textContent = e.message;
+                    }
+                };
+            function el(tag, props = {}, ...kids) {
+                const node = Object.assign(document.createElement(tag), props);
+                node.append(...kids);
+                return node; // text is added as text, so user input can't inject HTML
+            }
+
+            const load = run(async () => {
+                const tasks = await api("tasks");
+                const today = new Date().toLocaleDateString("en-CA");
+                $("#board").replaceChildren(
+                    ...Object.entries(COLS).map(([key, label]) => {
+                        const list = tasks.filter((t) => t.status === key);
+                        return el(
+                            "div",
+                            {},
+                            el("h2", {
+                                textContent: `${label} (${list.length})`,
+                            }),
+                            ...list.map((t) => card(t, today)),
+                        );
+                    }),
+                );
+            });
+
+            function card(t, today) {
+                const update = run(async (changes) => {
+                    await api("tasks/" + t.id, "PUT", changes);
+                    await load();
+                });
+                const status = el(
+                    "select",
+                    {
+                        ariaLabel: "Status",
+                        onchange: (e) => update({ status: e.target.value }),
+                    },
+                    ...Object.entries(COLS).map(([v, l]) =>
+                        el("option", {
+                            value: v,
+                            textContent: l,
+                            selected: v === t.status,
+                        }),
+                    ),
+                );
+                const edit = el("button", {
+                    textContent: "Edit",
+                    onclick: () => {
+                        const title = prompt("Task title", t.title);
+                        if (title !== null) update({ title });
+                    },
+                });
+                const del = el("button", {
+                    textContent: "Delete",
+                    onclick: run(async () => {
+                        if (!confirm("Delete this task?")) return;
+                        await api("tasks/" + t.id, "DELETE");
+                        await load();
+                    }),
+                });
+                const late = t.due && t.due < today && t.status !== "done";
+                return el(
+                    "div",
+                    { className: "task" },
+                    el("strong", { textContent: t.title }),
+                    el("small", {
+                        className: late ? "late" : "",
+                        textContent: t.due
+                            ? (late ? "Overdue: " : "Due: ") + t.due
+                            : "No due date",
+                    }),
+                    el("div", { className: "row" }, status, edit, del),
+                );
+            }
+
+            function start() {
+                $("#auth").hidden = true;
+                $("#app").hidden = false;
+                $("#who").textContent = sessionStorage.username;
+                socket = io({ auth: { token } });
+                socket.on("tasks:changed", load);
+                socket.on("connect", load);
+                load();
+            }
+            function logout() {
+                socket?.disconnect();
+                sessionStorage.clear();
+                token = "";
+                $("#app").hidden = true;
+                $("#auth").hidden = false;
+                $("#board").replaceChildren();
+            }
+
+            $("#auth").onsubmit = run(async (e) => {
+                e.preventDefault();
+                const form = e.target,
+                    action = e.submitter?.value || "login";
+                const data = await api(
+                    action,
+                    "POST",
+                    Object.fromEntries(new FormData(form)),
+                );
+                token = sessionStorage.token = data.token;
+                sessionStorage.username = data.username;
+                form.reset();
+                start();
+            });
+            $("#add").onsubmit = run(async (e) => {
+                e.preventDefault();
+                const form = e.target;
+                await api(
+                    "tasks",
+                    "POST",
+                    Object.fromEntries(new FormData(form)),
+                );
+                form.reset();
+                await load();
+            });
+            $("#logout").onclick = logout;
+            if (token) start();
+        </script>
+    </body>
+</html>
